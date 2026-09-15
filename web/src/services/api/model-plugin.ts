@@ -716,6 +716,72 @@ return await generateVideo({
   poll,
 });`,
         },
+        {
+            label: i18n.t("modelPlugin.templates.chatVideo"),
+            script: `/**
+ * Chat / Seedance 视频生成（基于 POST /v1/chat/completions 格式的中转通用脚本）
+ * 适配 aigasapi、One-API、New-API 等将 Seedance / Sora / Kling 包装为聊天接口的中转服务商。
+ * @param {string} prompt - 提示词
+ * @param {string[]} images - 参考图（data URL 数组）
+ * @param {string} model - 模型名称
+ * @param {string} baseUrl - 接口地址
+ * @param {string} apiKey - 鉴权密钥
+ * @param {function} request - HTTP 请求函数
+ * @returns {Promise<{url: string}>}
+ */
+async function generateVideo({
+  prompt,
+  images,
+  model,
+  baseUrl,
+  apiKey,
+  request,
+}) {
+  let content = prompt;
+  if (images && images.length > 0) {
+    content = [
+      { type: "text", text: prompt },
+      ...images.map((img) => ({ type: "image_url", image_url: { url: img } })),
+    ];
+  }
+
+  const res = await request({
+    method: "post",
+    url: \`\${baseUrl}/v1/chat/completions\`,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: \`Bearer \${apiKey}\`,
+    },
+    data: {
+      model: model,
+      messages: [{ role: "user", content: content }],
+      stream: false,
+    },
+  });
+
+  const messageContent = res?.choices?.[0]?.message?.content || res?.choices?.[0]?.text || "";
+  const match =
+    messageContent.match(/https?:\\/\\/[^\\s\\)\\"\\'<>]+?\\.(?:mp4|webm|mov)[^\\s\\)\\"\\'<>\\.]*/i) ||
+    messageContent.match(/!?\\[[^\\]]*\\]\\((https?:\\/\\/[^\\s\\)]+)\\)/i) ||
+    messageContent.match(/https?:\\/\\/[^\\s\\)\\"\\'<>]+/i);
+
+  const videoUrl = match ? (match[1] || match[0]) : null;
+  if (!videoUrl) {
+    throw new Error(messageContent || "未能从返回内容中提取到视频链接");
+  }
+
+  return { url: videoUrl };
+}
+
+return await generateVideo({
+  prompt,
+  images,
+  model,
+  baseUrl,
+  apiKey,
+  request,
+});`,
+        },
     ],
     audio: [
         {

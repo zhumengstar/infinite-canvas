@@ -57,7 +57,7 @@ export function ModelScriptEditor({ open, capability, modelName, value, onSave, 
                 wrapper: { overflow: "hidden" },
                 content: { height: "100dvh", maxHeight: "100dvh", margin: 0, padding: 0, borderRadius: 0, overflow: "hidden" },
                 body: { height: "100dvh", maxHeight: "100dvh", padding: 0, overflow: "hidden" },
-            }}
+            } as any}
             style={{ top: 0, margin: 0, paddingBottom: 0, maxWidth: "100vw" }}
         >
             <div className="flex h-dvh max-h-dvh flex-col overflow-hidden">

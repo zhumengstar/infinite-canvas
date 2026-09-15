@@ -513,7 +513,7 @@ export const useImageWorkbenchStore = create<ImageWorkbenchStore>((set, get) => 
     },
 
     retryResult: async (index, snapshot) => {
-        const { results, model } = get();
+        const { results } = get();
         set({
             previewLog: null,
             results: results.map((r, i) => (i === index ? { id: r.id, status: "pending", error: undefined, image: undefined } : r)),
@@ -543,7 +543,7 @@ export const useImageWorkbenchStore = create<ImageWorkbenchStore>((set, get) => 
             }));
             const singleLog = buildLog({
                 prompt: snapshot.text,
-                model,
+                model: snapshot.config.imageModel || "",
                 config: { ...snapshot.config, count: "1" },
                 references: snapshot.references,
                 durationMs: performance.now() - retryStartedAt,

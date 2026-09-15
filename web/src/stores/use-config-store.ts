@@ -66,7 +66,7 @@ export type WebdavSyncConfig = {
 export type ConfigTabKey = "channels" | "local-proxy" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
 
 export type ChannelCredentialsImportResult = {
-    status: "created" | "updated" | "missing-base-url" | "invalid-base-url";
+    status: "created" | "updated" | "unchanged" | "missing-base-url" | "invalid-base-url";
     channelName?: string;
 };
 
@@ -138,7 +138,7 @@ type ConfigStore = {
     configTab: ConfigTabKey;
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
-    importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
+    importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null; channelName?: string | null }) => ChannelCredentialsImportResult;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
@@ -146,7 +146,7 @@ type ConfigStore = {
     clearPromptContinue: () => void;
 };
 
-const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "hailuo"];
+const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "hailuo", "seedance", "sd-", "seedanc", "vidu", "luma", "cogvideo", "minimax", "runway", "gen-3"];
 
 export function boolConfig(value: string, fallback: boolean) {
     return value ? value === "true" : fallback;
@@ -257,41 +257,50 @@ export const useConfigStore = create<ConfigStore>()(
             name: CONFIG_STORE_KEY,
             partialize: (state) => ({ config: state.config, webdav: state.webdav }),
             merge: (persisted, current) => {
-                const persistedState = (persisted || {}) as Partial<ConfigStore>;
-                const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
-                const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
-                const config = { ...defaultConfig, ...persistedConfig };
-                if (!Array.isArray(persistedConfig.channels)) config.channels = [];
-                const channels = normalizeChannels(config);
-                const models = modelOptionsFromChannels(channels);
-                return {
-                    ...current,
-                    webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
-                    config: {
-                        ...config,
-                        channelMode: "local",
-                        apiFormat: normalizeApiFormat(config.apiFormat),
-                        channels,
-                        models,
-                        imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
-                        videoModel: normalizeModelOptionValue(config.videoModel, channels),
-                        textModel: normalizeModelOptionValue(config.textModel || config.model, channels),
-                        audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
-                        audioVoice: config.audioVoice || defaultConfig.audioVoice,
-                        audioFormat: config.audioFormat || defaultConfig.audioFormat,
-                        audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
-                        audioInstructions: config.audioInstructions || "",
-                        reasoningEffort: config.reasoningEffort || "auto",
-                        videoSeconds: config.videoSeconds || "6",
-                        vquality: config.vquality || "720",
-                        videoGenerateAudio: config.videoGenerateAudio || "true",
-                        videoWatermark: config.videoWatermark || "false",
-                        videoMode: config.videoMode === "reference" ? "reference" : "frames",
-                        canvasImageCount: config.canvasImageCount || "3",
-                        proxyEnabled: Boolean(config.proxyEnabled),
-                        proxyUrl: config.proxyUrl || DEFAULT_LOCAL_PROXY_URL,
-                    },
-                };
+                try {
+                    const persistedState = (persisted || {}) as Partial<ConfigStore>;
+                    const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
+                    const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
+                    const config = { ...defaultConfig, ...persistedConfig };
+                    if (!Array.isArray(persistedConfig.channels)) config.channels = [];
+                    const channels = normalizeChannels(config);
+                    const models = modelOptionsFromChannels(channels);
+                    return {
+                        ...current,
+                        webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
+                        config: {
+                            ...config,
+                            channelMode: "local",
+                            apiFormat: normalizeApiFormat(config.apiFormat),
+                            channels,
+                            models,
+                            imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
+                            videoModel: normalizeModelOptionValue(config.videoModel, channels),
+                            textModel: normalizeModelOptionValue(config.textModel || config.model, channels),
+                            audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
+                            audioVoice: config.audioVoice || defaultConfig.audioVoice,
+                            audioFormat: config.audioFormat || defaultConfig.audioFormat,
+                            audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
+                            audioInstructions: config.audioInstructions || "",
+                            reasoningEffort: config.reasoningEffort || "auto",
+                            videoSeconds: config.videoSeconds || "6",
+                            vquality: config.vquality || "720",
+                            videoGenerateAudio: config.videoGenerateAudio || "true",
+                            videoWatermark: config.videoWatermark || "false",
+                            videoMode: config.videoMode === "reference" ? "reference" : "frames",
+                            canvasImageCount: config.canvasImageCount || "3",
+                            proxyEnabled: Boolean(config.proxyEnabled),
+                            proxyUrl: config.proxyUrl || DEFAULT_LOCAL_PROXY_URL,
+                        },
+                    };
+                } catch (e) {
+                    console.error("Failed to restore persisted config, falling back to default:", e);
+                    return {
+                        ...current,
+                        webdav: defaultWebdavSyncConfig,
+                        config: defaultConfig,
+                    };
+                }
             },
         },
     ),
@@ -303,11 +312,13 @@ export function useEffectiveConfig() {
 }
 
 /** Normalize a mixed list of raw model names or model objects into deduped ChannelModel entries. */
-export function normalizeChannelModels(models: Array<string | ChannelModel> | undefined): ChannelModel[] {
+export function normalizeChannelModels(models: Array<string | ChannelModel> | undefined | null): ChannelModel[] {
     const seen = new Set<string>();
     const result: ChannelModel[] = [];
-    for (const item of models || []) {
-        const name = (typeof item === "string" ? item : item?.name || "").trim();
+    const safeModels = Array.isArray(models) ? models : [];
+    for (const item of safeModels) {
+        if (!item) continue;
+        const name = (typeof item === "string" ? item : item.name || "").trim();
         if (!name || seen.has(name)) continue;
         seen.add(name);
         const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
@@ -331,7 +342,7 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
 
 export function upsertChannelCredentials(
     config: AiConfig,
-    input: { baseUrl?: string | null; apiKey?: string | null },
+    input: { baseUrl?: string | null; apiKey?: string | null; channelName?: string | null },
 ): ChannelCredentialsImportResult & { config: AiConfig } {
     const rawBaseUrl = input.baseUrl?.trim() || "";
     if (!rawBaseUrl) return { status: "missing-base-url", config };
@@ -339,12 +350,20 @@ export function upsertChannelCredentials(
 
     const baseUrl = normalizeImportedBaseUrl(rawBaseUrl);
     const apiKey = input.apiKey?.trim() || "";
-    const matchingIndex = config.channels.findIndex((channel) => normalizedBaseUrlKey(channel.baseUrl) === normalizedBaseUrlKey(baseUrl));
+    const channelName = input.channelName?.trim() || "";
+
+    let matchingIndex = -1;
+    if (channelName) {
+        matchingIndex = config.channels.findIndex((channel) => channel.name.trim() === channelName);
+    }
+    if (matchingIndex < 0 && !channelName) {
+        matchingIndex = config.channels.findIndex((channel) => normalizedBaseUrlKey(channel.baseUrl) === normalizedBaseUrlKey(baseUrl));
+    }
 
     if (matchingIndex >= 0) {
         const existing = config.channels[matchingIndex];
         if (existing.baseUrl === baseUrl && (!apiKey || existing.apiKey === apiKey)) {
-            return { status: "updated", channelName: existing.name, config };
+            return { status: "unchanged", channelName: existing.name, config };
         }
         const updated = { ...existing, baseUrl, ...(apiKey ? { apiKey } : {}) };
         const channels = config.channels.map((channel, index) => (index === matchingIndex ? updated : channel));
@@ -352,7 +371,7 @@ export function upsertChannelCredentials(
     }
 
     const channel = createModelChannel({
-        name: importedChannelName(baseUrl),
+        name: channelName || importedChannelName(baseUrl),
         baseUrl,
         apiKey,
         apiFormat: "openai",
@@ -397,29 +416,33 @@ export function encodeChannelModel(channelId: string, model: string) {
     return `${channelId}${CHANNEL_MODEL_SEPARATOR}${model.trim()}`;
 }
 
-export function isChannelModelValue(value: string) {
+export function isChannelModelValue(value: string | undefined | null) {
+    if (!value || typeof value !== "string") return false;
     return value.includes(CHANNEL_MODEL_SEPARATOR);
 }
 
-export function decodeChannelModel(value: string) {
+export function decodeChannelModel(value: string | undefined | null) {
+    if (!value || typeof value !== "string") return null;
     const index = value.indexOf(CHANNEL_MODEL_SEPARATOR);
     if (index < 0) return null;
     return { channelId: value.slice(0, index), model: value.slice(index + CHANNEL_MODEL_SEPARATOR.length) };
 }
 
-export function modelOptionName(value: string) {
+export function modelOptionName(value: string | undefined | null) {
+    if (!value || typeof value !== "string") return "";
     return decodeChannelModel(value)?.model || value;
 }
 
-export function modelOptionLabel(config: AiConfig, value: string) {
+export function modelOptionLabel(config: AiConfig, value: string | undefined | null) {
+    if (!value || typeof value !== "string") return "";
     const decoded = decodeChannelModel(value);
     if (!decoded) return value;
-    const channel = config.channels.find((item) => item.id === decoded.channelId);
+    const channel = (config?.channels || []).find((item) => item?.id === decoded.channelId);
     return channel ? `${decoded.model}（${channel.name}）` : decoded.model;
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
-    return uniqueModelOptions(channels.flatMap((channel) => channel.models.map((model) => encodeChannelModel(channel.id, model.name))));
+    return uniqueModelOptions((channels || []).flatMap((channel) => (channel?.models || []).map((model) => encodeChannelModel(channel.id, model.name))));
 }
 
 export function normalizeModelOptionValue(value: string | undefined, channels: ModelChannel[]) {
@@ -427,18 +450,18 @@ export function normalizeModelOptionValue(value: string | undefined, channels: M
     if (!model) return "";
     const decoded = decodeChannelModel(model);
     if (decoded) {
-        const channel = channels.find((item) => item.id === decoded.channelId);
-        return channel && channel.models.some((item) => item.name === decoded.model) ? model : "";
+        const channel = (channels || []).find((item) => item?.id === decoded.channelId);
+        return channel && (channel.models || []).some((item) => item.name === decoded.model) ? model : "";
     }
-    const channel = channels.find((item) => item.models.some((entry) => entry.name === model)) || channels[0];
-    return channel && channel.models.some((item) => item.name === model) ? encodeChannelModel(channel.id, model) : model;
+    const channel = (channels || []).find((item) => (item?.models || []).some((entry) => entry.name === model)) || (channels || [])[0];
+    return channel && (channel.models || []).some((item) => item.name === model) ? encodeChannelModel(channel.id, model) : model;
 }
 
 export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const model = decoded?.model || value;
-    const matched = decoded ? config.channels.find((channel) => channel.id === decoded.channelId) : config.channels.find((channel) => channel.models.some((item) => item.name === model));
-    return matched || config.channels[0] || createModelChannel({ id: "default", name: i18n.t("config.channels.defaultName"), baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat, models: config.models.map(modelOptionName).map((name) => ({ name, capability: guessCapability(name) })) });
+    const matched = decoded ? (config?.channels || []).find((channel) => channel?.id === decoded.channelId) : (config?.channels || []).find((channel) => (channel?.models || []).some((item) => item.name === model));
+    return matched || (config?.channels || [])[0] || createModelChannel({ id: "default", name: i18n.t("config.channels.defaultName"), baseUrl: config?.baseUrl, apiKey: config?.apiKey, apiFormat: config?.apiFormat, models: (config?.models || []).map(modelOptionName).filter(Boolean).map((name) => ({ name, capability: guessCapability(name) })) });
 }
 
 export function resolveModelRequestConfig(config: AiConfig, value: string) {
@@ -458,24 +481,30 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
 }
 
 function normalizeChannels(config: AiConfig) {
-    const persistedChannels = Array.isArray(config.channels) ? config.channels : [];
-    const channels = persistedChannels.map((channel, index) =>
-        createModelChannel({
-            ...channel,
-            id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
-            name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
-            models: normalizeChannelModels(channel.models),
-        }),
-    );
+    const persistedChannels = Array.isArray(config?.channels) ? config.channels : [];
+    const channels = persistedChannels
+        .filter((channel): channel is ModelChannel => Boolean(channel && typeof channel === "object"))
+        .map((channel, index) =>
+            createModelChannel({
+                ...channel,
+                id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
+                name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
+                models: normalizeChannelModels(channel.models),
+            }),
+        );
     if (!channels.length) {
         channels.push(
             createModelChannel({
                 id: "default",
                 name: i18n.t("config.channels.defaultName"),
-                baseUrl: config.baseUrl || defaultConfig.baseUrl,
-                apiKey: config.apiKey || "",
-                apiFormat: config.apiFormat || defaultConfig.apiFormat,
-                models: normalizeChannelModels([config.model, config.imageModel, config.videoModel, config.textModel, config.audioModel].map(modelOptionName)),
+                baseUrl: config?.baseUrl || defaultConfig.baseUrl,
+                apiKey: config?.apiKey || "",
+                apiFormat: config?.apiFormat || defaultConfig.apiFormat,
+                models: normalizeChannelModels(
+                    [config?.model, config?.imageModel, config?.videoModel, config?.textModel, config?.audioModel]
+                        .filter((m): m is string => Boolean(m && typeof m === "string"))
+                        .map(modelOptionName),
+                ),
             }),
         );
     }

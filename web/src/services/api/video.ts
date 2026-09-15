@@ -76,7 +76,17 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     if (script) return createPluginVideoTask(requestConfig, selectedModel, script, prompt, references, options);
     assertVideoConfig(requestConfig, requestConfig.model);
     if (requestConfig.apiFormat === "gemini") return createGeminiVideoTask(requestConfig, selectedModel, prompt, references, options);
-    return createOpenAIVideoTask(requestConfig, selectedModel, prompt, references, options);
+    if (isChatVideoModel(selectedModel)) {
+        return createChatVideoTask(requestConfig, selectedModel, prompt, references, options);
+    }
+    try {
+        return await createOpenAIVideoTask(requestConfig, selectedModel, prompt, references, options);
+    } catch (error) {
+        if (shouldFallbackToChatVideo(error)) {
+            return await createChatVideoTask(requestConfig, selectedModel, prompt, references, options);
+        }
+        throw error;
+    }
 }
 
 export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
@@ -144,6 +154,130 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
         }
     }
     throw new Error(apiText("noPlayableVideo"));
+}
+
+function isChatVideoModel(model: string): boolean {
+    const name = modelOptionName(model).toLowerCase();
+    const keywords = ["seedance", "sd-", "sd2", "seedanc", "kling-chat", "sora-chat", "chat-video"];
+    return keywords.some((k) => name.includes(k));
+}
+
+function shouldFallbackToChatVideo(error: unknown): boolean {
+    if (!error) return false;
+    const msg = error instanceof Error ? error.message : String(error);
+    const lower = msg.toLowerCase();
+    return (
+        lower.includes("invalid url") ||
+        lower.includes("404") ||
+        lower.includes("not found") ||
+        lower.includes("fixed pricing is not supported") ||
+        lower.includes("task usage expressions") ||
+        lower.includes("not supported") ||
+        lower.includes("plugin usage enum is not an allowed value") ||
+        lower.includes("plugin_usage_invalid") ||
+        lower.includes("not an allowed value") ||
+        lower.includes("plugin usage enum")
+    );
+}
+
+export function extractVideoUrlFromChatContent(content: string): string | null {
+    if (!content || typeof content !== "string") return null;
+    const text = content.trim();
+
+    // 1. JSON parse attempt
+    if ((text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"))) {
+        try {
+            const parsed = JSON.parse(text);
+            const obj = Array.isArray(parsed) ? parsed[0] : parsed;
+            if (obj && typeof obj === "object") {
+                const candidate = obj.video_url || obj.url || obj.result_url || obj.video || obj.data?.url || obj.data?.video_url;
+                if (typeof candidate === "string" && /^https?:\/\//i.test(candidate)) {
+                    return candidate;
+                }
+            }
+        } catch {}
+    }
+
+    // 2. HTML <video src="..."> or <source src="...">
+    const htmlMatch = text.match(/<(?:video|source)[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+    if (htmlMatch && htmlMatch[1]) return htmlMatch[1];
+
+    // 3. Markdown link or image with video extension or video keyword: [text](url) or ![alt](url)
+    const mdMatches = [...text.matchAll(/!?\[[^\]]*\]\((https?:\/\/[^\s\)]+)\)/gi)];
+    for (const m of mdMatches) {
+        const url = m[1];
+        if (/\.(mp4|webm|mov|mkv)(\?|#|$)/i.test(url) || /video/i.test(url)) {
+            return url;
+        }
+    }
+    if (mdMatches.length > 0 && mdMatches[0][1]) {
+        return mdMatches[0][1];
+    }
+
+    // 4. Raw video URL ending with .mp4 / .webm / .mov (handling query strings)
+    const rawVideoMatch = text.match(/https?:\/\/[^\s\)\"\'<>]+?\.(?:mp4|webm|mov|mkv)(?:[^\s\)\"\'<>]*)?/i);
+    if (rawVideoMatch) return rawVideoMatch[0];
+
+    // 5. Fallback: Any http/https link that contains video in pathname
+    const videoKeywordMatch = text.match(/https?:\/\/[^\s\)\"\'<>]*video[^\s\)\"\'<>]*/i);
+    if (videoKeywordMatch) return videoKeywordMatch[0];
+
+    // 6. Any http/https link in the text
+    const anyUrlMatch = text.match(/https?:\/\/[^\s\)\"\'<>]+/i);
+    if (anyUrlMatch) return anyUrlMatch[0];
+
+    return null;
+}
+
+async function createChatVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
+    const rawModel = modelOptionName(model);
+
+    let content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> = prompt;
+    if (references.length > 0) {
+        const imageParts = await Promise.all(
+            references.map(async (ref) => ({
+                type: "image_url" as const,
+                image_url: { url: await imageToDataUrl(ref) },
+            })),
+        );
+        content = [
+            { type: "text", text: prompt },
+            ...imageParts,
+        ];
+    }
+
+    try {
+        const response = await axios.post<{
+            choices?: Array<{ message?: { content?: string }; text?: string }>;
+            data?: Array<{ url?: string }>;
+        }>(
+            aiApiUrl(config, "/chat/completions"),
+            {
+                model: rawModel,
+                messages: [{ role: "user", content }],
+                stream: false,
+            },
+            {
+                headers: aiHeaders(config, "application/json"),
+                signal: options?.signal,
+                timeout: 300000,
+            },
+        );
+
+        const choice = response.data?.choices?.[0];
+        const messageContent = choice?.message?.content || choice?.text || "";
+        const videoUrl = extractVideoUrlFromChatContent(messageContent);
+        if (!videoUrl) {
+            throw new Error(readApiErrorMessage(response.data) || messageContent || apiText("noPlayableVideo"));
+        }
+
+        const result = await videoResultFromUrl(videoUrl, options);
+        const id = nanoid();
+        pluginVideoResults.set(id, result);
+        return { id, provider: "plugin", model };
+    } catch (error) {
+        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+    }
 }
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
