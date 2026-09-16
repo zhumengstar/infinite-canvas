@@ -11,7 +11,17 @@ import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
-type VideoResponse = { id: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
+type VideoResponse = {
+    id: string;
+    status?: string;
+    error?: { message?: string };
+    url?: string;
+    result_url?: string;
+    video_url?: string;
+    content?: { video_url?: string; url?: string } | null;
+    metadata?: { url?: string } | null;
+    data?: { url?: string; metadata?: { url?: string } } | null;
+};
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal };
@@ -138,7 +148,9 @@ function videoPluginResult(result: unknown): VideoGenerationResult {
     if (result && typeof result === "object") {
         const record = result as Record<string, unknown>;
         if (record.blob instanceof Blob) return { blob: record.blob };
-        const url = [record.url, record.video_url, record.result_url].find((value) => typeof value === "string" && value) as string | undefined;
+        const meta = record.metadata as Record<string, unknown> | undefined;
+        const data = record.data as Record<string, unknown> | undefined;
+        const url = [record.url, record.video_url, record.result_url, meta?.url, data?.url].find((value) => typeof value === "string" && value) as string | undefined;
         if (url) return { url, mimeType: "video/mp4" };
     }
     throw new Error(apiText("scriptNoVideo"));
@@ -158,7 +170,7 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
 
 function isChatVideoModel(model: string): boolean {
     const name = modelOptionName(model).toLowerCase();
-    const keywords = ["seedance", "sd-", "sd2", "seedanc", "kling-chat", "sora-chat", "chat-video"];
+    const keywords = ["kling-chat", "sora-chat", "chat-video"];
     return keywords.some((k) => name.includes(k));
 }
 
@@ -281,6 +293,10 @@ async function createChatVideoTask(config: AiConfig, model: string, prompt: stri
 }
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
+    const isSeedance = /sd-|seedance/i.test(model);
+    if (isSeedance && model.includes("900") && references.length === 0) {
+        throw new Error("sd-2.0-720-900 为图生视频模型，请先添加参考图片");
+    }
     const images = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
@@ -288,7 +304,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     const body = new FormData();
     body.append("model", modelOptionName(model));
     body.append("prompt", prompt);
-    body.append("seconds", normalizeVideoSeconds(config.videoSeconds));
+    const seconds = isSeedance && model.includes("900") ? "15" : normalizeVideoSeconds(config.videoSeconds);
+    body.append("seconds", seconds);
+    body.append("duration", seconds);
     body.append("size", normalizeVideoSize(config.size, config.vquality) || "1280x720");
     body.append("resolution_name", normalizeVideoResolution(config.vquality));
     body.append("generate_audio", String(boolConfig(config.videoGenerateAudio, true)));
@@ -299,6 +317,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         if (images[1]) body.append("last_frame", images[1], "last.png");
     } else {
         images.forEach((file) => body.append("image[]", file, "ref.png"));
+        if (images[0]) body.append("input_reference", images[0], "ref.png");
     }
     videos.forEach((file) => body.append("video[]", file));
     audios.forEach((file) => body.append("audio[]", file));
@@ -478,7 +497,16 @@ function unwrapEnvelope<T>(payload: ApiEnvelope<T>, emptyMessage: string): T {
 }
 
 function videoResultUrl(payload: VideoResponse) {
-    return [payload.video_url, payload.result_url, payload.url, payload.content?.video_url, payload.content?.url].find((url) => typeof url === "string" && (isPublicMediaUrl(url) || /\.mp4(\?|#|$)/i.test(url)));
+    return [
+        payload.video_url,
+        payload.result_url,
+        payload.url,
+        payload.metadata?.url,
+        payload.data?.url,
+        payload.data?.metadata?.url,
+        payload.content?.video_url,
+        payload.content?.url,
+    ].find((url) => typeof url === "string" && (isPublicMediaUrl(url) || /\.mp4(\?|#|$)/i.test(url)));
 }
 
 function readApiErrorMessage(value: unknown): string {
