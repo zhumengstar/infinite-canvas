@@ -32,6 +32,16 @@ export default function IndexPage() {
     const [previewOpen, setPreviewOpen] = useState(false);
 
     useEffect(() => {
+        try {
+            if (typeof window !== "undefined" && window.self !== window.top) {
+                navigate("/canvas", { replace: true });
+            }
+        } catch {
+            /* ignore */
+        }
+    }, [navigate]);
+
+    useEffect(() => {
         void fetchPrompts({ pageSize: 12 })
             .then((data) => setPromptShowcase(data.items))
             .catch((error) => message.error(error instanceof Error ? error.message : i18n.t("home.promptError")));
