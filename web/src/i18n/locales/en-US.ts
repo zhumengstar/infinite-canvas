@@ -109,6 +109,7 @@ export default {
             textRequired: "Enter text content",
             textPlaceholder: "Save prompts, copy, reference descriptions, and other text assets",
             imageContent: "Image content",
+            videoContent: "Video content",
         },
         selectImageFile: "Select image file",
         noImageSelected: "No image selected",

@@ -12,7 +12,8 @@ import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { clampVideoSeconds } from "@/lib/media-size";
-import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { formatBytes, formatDuration, readFileAsDataUrl } from "@/lib/image-utils";
+import { captureVideoFrame } from "@/lib/canvas/canvas-video-frame";
 import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
@@ -26,6 +27,7 @@ import i18n from "@/i18n";
 type GeneratedVideo = {
     id: string;
     url: string;
+    coverUrl?: string;
     storageKey: string;
     durationMs: number;
     width: number;
@@ -238,14 +240,37 @@ export default function VideoPage() {
     };
 
     const downloadVideo = (video: GeneratedVideo) => {
-        saveAs(video.url, "video.mp4");
+        try {
+            saveAs(video.url, "video.mp4");
+        } catch {
+            const a = document.createElement("a");
+            a.href = video.url;
+            a.download = "video.mp4";
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => document.body.removeChild(a), 200);
+        }
     };
 
-    const saveResultToAssets = (video: GeneratedVideo) => {
+    const saveResultToAssets = async (video: GeneratedVideo) => {
+        let coverUrl = video.coverUrl || "";
+        if (!coverUrl && video.url) {
+            try {
+                const blob = await captureVideoFrame(video.url, "first", 0);
+                if (blob) {
+                    coverUrl = await readFileAsDataUrl(new File([blob], "cover.png", { type: "image/png" }));
+                }
+            } catch {
+                // cross-origin video without CORS may throw SecurityError on canvas capture;
+                // fallback gracefully to "" which will be rendered by the video thumbnail fallback
+            }
+        }
         addAsset({
             kind: "video",
             title: t("videoWorkbench.resultTitle"),
-            coverUrl: "",
+            coverUrl,
             tags: [],
             source: t("videoWorkbench.source"),
             data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
@@ -321,6 +346,7 @@ export default function VideoPage() {
                     const nextVideo: GeneratedVideo = {
                         id: nanoid(),
                         url: stored.url,
+                        coverUrl: state.result.coverUrl,
                         storageKey: stored.storageKey,
                         durationMs: Date.now() - log.createdAt,
                         width: stored.width || 1280,

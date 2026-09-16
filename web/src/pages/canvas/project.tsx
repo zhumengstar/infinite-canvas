@@ -12,7 +12,7 @@ import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-
 import { uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
-import { ensureTargetImageResolution, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { ensureTargetImageResolution, getDataUrlByteSize, readFileAsDataUrl, readImageMeta } from "@/lib/image-utils";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -1805,10 +1805,21 @@ function InfiniteCanvasPage() {
             }
             if (node.type === CanvasNodeType.Video) {
                 if (!node.metadata?.content) return message.error(t("canvas.projectPage.noVideoToSave"));
+                let coverUrl = (node.metadata.coverUrl as string) || "";
+                if (!coverUrl && node.metadata.content) {
+                    try {
+                        const blob = await captureVideoFrame(node.metadata.content, "first", 0);
+                        if (blob) {
+                            coverUrl = await readFileAsDataUrl(new File([blob], "cover.png", { type: "image/png" }));
+                        }
+                    } catch {
+                        // ignore cross-origin canvas capture failure
+                    }
+                }
                 addAsset({
                     kind: "video",
                     title: node.metadata?.prompt?.slice(0, 24) || t("canvas.projectPage.canvasVideo"),
-                    coverUrl: "",
+                    coverUrl,
                     tags: [],
                     source: "Canvas",
                     data: { url: node.metadata.content, storageKey: node.metadata.storageKey, width: node.width, height: node.height, bytes: node.metadata.bytes || 0, mimeType: node.metadata.mimeType || "video/mp4" },

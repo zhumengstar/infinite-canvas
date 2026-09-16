@@ -109,6 +109,7 @@ export default {
             textRequired: "请输入文本内容",
             textPlaceholder: "保存提示词、说明文案、参考描述等文本资产",
             imageContent: "图片内容",
+            videoContent: "视频内容",
         },
         selectImageFile: "选择图片文件",
         noImageSelected: "未选择图片",

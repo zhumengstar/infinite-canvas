@@ -1,4 +1,4 @@
-import { Copy, Download, PencilLine, Search, Trash2, Upload } from "lucide-react";
+import { Copy, Download, ExternalLink, PencilLine, Play, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
@@ -8,6 +8,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob, uploadImage } from "@/services/image-storage";
+import { withLocalProxy } from "@/stores/use-config-store";
 import { cn } from "@/lib/utils";
 import { useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
@@ -146,17 +147,41 @@ export default function AssetsPage() {
 
     const downloadImage = async (asset: Asset) => {
         if (asset.kind !== "image" && asset.kind !== "video") return;
+        const ext = asset.data.mimeType?.split("/")[1]?.split("+")[0] || (asset.kind === "video" ? "mp4" : "png");
+        const filename = `${asset.title || (asset.kind === "video" ? "video" : "asset")}.${ext}`;
+
         try {
             const blob = await readAssetMediaBlob(asset);
-            if (!blob) {
-                message.error(t("assets.downloadFailed"));
+            if (blob) {
+                saveAs(blob, filename);
                 return;
             }
-            const ext = asset.data.mimeType?.split("/")[1]?.split("+")[0] || (asset.kind === "video" ? "mp4" : "png");
-            saveAs(blob, `${asset.title || "asset"}.${ext}`);
         } catch {
-            message.error(t("assets.downloadFailed"));
+            // fallback to direct download if reading blob fails
         }
+
+        const url = asset.kind === "video" ? asset.data.url : asset.data.dataUrl || asset.coverUrl;
+        if (url) {
+            try {
+                // Trigger browser native anchor download
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = filename;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => {
+                    document.body.removeChild(a);
+                }, 200);
+                message.success(t("common.downloadStarted", "已开始下载"));
+                return;
+            } catch (err) {
+                console.error("Direct download failed:", err);
+            }
+        }
+
+        message.error(t("assets.downloadFailed"));
     };
 
     const exportAllAssets = async () => {
@@ -423,6 +448,21 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
                 <button type="button" className="block w-full text-left" onClick={onOpen}>
                     {cover ? (
                         <img src={cover} alt={asset.title} className="aspect-[4/3] w-full object-cover" />
+                    ) : asset.kind === "video" ? (
+                        <div className="relative aspect-[4/3] w-full overflow-hidden bg-stone-950">
+                            <video
+                                src={`${asset.data.url}#t=0.001`}
+                                preload="metadata"
+                                muted
+                                playsInline
+                                className="h-full w-full object-cover pointer-events-none"
+                            />
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25 transition-colors hover:bg-black/35">
+                                <div className="flex size-9 items-center justify-center rounded-full bg-black/60 text-white shadow-md backdrop-blur-sm">
+                                    <Play className="size-4 fill-white translate-x-0.5" />
+                                </div>
+                            </div>
+                        </div>
                     ) : (
                         <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
                     )}
@@ -487,10 +527,12 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
         <Drawer title={t("assets.details")} open={Boolean(asset)} size="large" onClose={onClose}>
             {asset ? (
                 <div className="space-y-5">
-                    {cover ? (
-                        <Image src={cover} alt={asset.title} className="rounded-lg" />
-                    ) : (
-                        <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
+                    {asset.kind !== "video" && (
+                        cover ? (
+                            <Image src={cover} alt={asset.title} className="rounded-lg" />
+                        ) : (
+                            <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
+                        )
                     )}
                     <div>
                         <Typography.Title level={4} className="!mb-2">
@@ -504,13 +546,20 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                         </Space>
                     </div>
                     <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
-                        <Typography.Text type="secondary" className="block text-xs">
-                            {t("assets.fields.textContent")}
-                        </Typography.Text>
+                        <div className="flex items-center justify-between">
+                            <Typography.Text type="secondary" className="block text-xs font-medium">
+                                {asset.kind === "video" ? t("assets.fields.videoContent", "视频内容") : asset.kind === "image" ? t("assets.fields.imageContent", "图像内容") : t("assets.fields.textContent")}
+                            </Typography.Text>
+                            {asset.kind === "video" && (
+                                <span className="text-[11px] text-stone-400">
+                                    {asset.data.width}x{asset.data.height} · {asset.data.mimeType}
+                                </span>
+                            )}
+                        </div>
                         {asset.kind === "text" ? (
                             <Typography.Paragraph className="mt-2 whitespace-pre-wrap">{asset.data.content}</Typography.Paragraph>
                         ) : asset.kind === "video" ? (
-                            <video src={asset.data.url} controls className="mt-2 aspect-video w-full rounded-lg bg-black" />
+                            <video src={asset.data.url} controls className="mt-2 aspect-video w-full rounded-lg bg-black shadow-inner" />
                         ) : (
                             <Typography.Text className="mt-2 block">
                                 {asset.data.width}x{asset.data.height} · {formatBytes(asset.data.bytes)} · {asset.data.mimeType}
@@ -523,7 +572,7 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                             <Typography.Paragraph className="mt-1">{asset.note}</Typography.Paragraph>
                         </div>
                     ) : null}
-                    <Space>
+                    <Space wrap>
                         {asset.kind === "text" ? (
                             <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(asset)}>
                                 {t("assets.copyText")}
@@ -534,6 +583,16 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                                 {asset.kind === "video" ? t("assets.downloadVideo") : t("assets.downloadImage")}
                             </Button>
                         ) : null}
+                        {asset.kind === "video" && asset.data.url && (
+                            <Button
+                                icon={<ExternalLink className="size-4" />}
+                                onClick={() => {
+                                    window.open(asset.data.url, "_blank");
+                                }}
+                            >
+                                {t("common.openInNewTab", "新标签页打开")}
+                            </Button>
+                        )}
                     </Space>
                 </div>
             ) : null}
@@ -541,16 +600,34 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
     );
 }
 
-async function readAssetMediaBlob(asset: Extract<Asset, { kind: "image" | "video" }>) {
+async function readAssetMediaBlob(asset: Extract<Asset, { kind: "image" | "video" }>): Promise<Blob | null> {
     const storageKey = asset.data.storageKey;
     if (storageKey) {
-        const stored = asset.kind === "image" ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
-        if (stored) return stored;
+        try {
+            const stored = asset.kind === "image" ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+            if (stored) return stored;
+        } catch {
+            // ignore local storage read failure
+        }
     }
     const url = asset.kind === "video" ? asset.data.url : asset.data.dataUrl || asset.coverUrl;
     if (!url) return null;
-    const response = await fetch(url);
-    return response.ok ? response.blob() : null;
+    if (url.startsWith("data:")) {
+        try {
+            return await (await fetch(url)).blob();
+        } catch {
+            return null;
+        }
+    }
+    try {
+        const response = await fetch(withLocalProxy(url));
+        if (response.ok) return await response.blob();
+    } catch {}
+    try {
+        const response = await fetch(url);
+        if (response.ok) return await response.blob();
+    } catch {}
+    return null;
 }
 
 function assetSummary(asset: Asset) {

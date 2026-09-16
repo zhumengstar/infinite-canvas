@@ -18,9 +18,13 @@ type VideoResponse = {
     url?: string;
     result_url?: string;
     video_url?: string;
-    content?: { video_url?: string; url?: string } | null;
-    metadata?: { url?: string } | null;
-    data?: { url?: string; metadata?: { url?: string } } | null;
+    cover_image_url?: string;
+    cover_url?: string;
+    poster_url?: string;
+    thumbnail_url?: string;
+    content?: { video_url?: string; url?: string; cover_image_url?: string; cover_url?: string; poster_url?: string; thumbnail_url?: string } | null;
+    metadata?: { url?: string; cover_image_url?: string; cover_url?: string; poster_url?: string; thumbnail_url?: string } | null;
+    data?: { url?: string; cover_image_url?: string; cover_url?: string; poster_url?: string; thumbnail_url?: string; metadata?: { url?: string } } | null;
 };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
@@ -28,7 +32,7 @@ type RequestOptions = { signal?: AbortSignal };
 type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
-export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
+export type VideoGenerationResult = { blob?: Blob; url?: string; coverUrl?: string; mimeType?: string };
 export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin"; model: string };
 type GeminiInlineData = { bytesBase64Encoded: string; mimeType: string };
 type GeminiVideoOperation = {
@@ -334,7 +338,11 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
     try {
         const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data);
         const url = videoResultUrl(video);
-        if (url) return { status: "completed", result: await videoResultFromUrl(url, options) };
+        const coverUrl = videoCoverUrl(video);
+        if (url) {
+            const res = await videoResultFromUrl(url, options);
+            return { status: "completed", result: { ...res, ...(coverUrl ? { coverUrl } : {}) } };
+        }
         if (video.status === "completed") {
             const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${task.id}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
             await assertVideoBlob(content.data);
@@ -507,6 +515,27 @@ function videoResultUrl(payload: VideoResponse) {
         payload.content?.video_url,
         payload.content?.url,
     ].find((url) => typeof url === "string" && (isPublicMediaUrl(url) || /\.mp4(\?|#|$)/i.test(url)));
+}
+
+function videoCoverUrl(payload: VideoResponse): string | undefined {
+    return [
+        payload.cover_image_url,
+        payload.cover_url,
+        payload.poster_url,
+        payload.thumbnail_url,
+        payload.data?.cover_image_url,
+        payload.data?.cover_url,
+        payload.data?.poster_url,
+        payload.data?.thumbnail_url,
+        payload.content?.cover_image_url,
+        payload.content?.cover_url,
+        payload.content?.poster_url,
+        payload.content?.thumbnail_url,
+        payload.metadata?.cover_image_url,
+        payload.metadata?.cover_url,
+        payload.metadata?.poster_url,
+        payload.metadata?.thumbnail_url,
+    ].find((url) => typeof url === "string" && isPublicMediaUrl(url)) as string | undefined;
 }
 
 function readApiErrorMessage(value: unknown): string {
