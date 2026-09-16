@@ -1,6 +1,8 @@
 import localforage from "localforage";
 import type { StateStorage } from "zustand/middleware";
 
+import { safeLocalStorage } from "@/lib/safe-storage";
+
 localforage.config({
     name: "infinite-canvas",
     storeName: "app_state",
@@ -12,7 +14,7 @@ export const localForageStorage: StateStorage = {
         try {
             return (await localforage.getItem<string>(name)) || null;
         } catch {
-            return window.localStorage.getItem(name);
+            return safeLocalStorage.getItem(name);
         }
     },
     setItem: async (name, value) => {
@@ -20,7 +22,7 @@ export const localForageStorage: StateStorage = {
         try {
             await localforage.setItem(name, value);
         } catch {
-            window.localStorage.setItem(name, value);
+            safeLocalStorage.setItem(name, value);
         }
     },
     removeItem: async (name) => {
@@ -28,7 +30,7 @@ export const localForageStorage: StateStorage = {
         try {
             await localforage.removeItem(name);
         } catch {
-            window.localStorage.removeItem(name);
+            safeLocalStorage.removeItem(name);
         }
     },
 };
