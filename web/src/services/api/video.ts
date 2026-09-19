@@ -41,7 +41,7 @@ type GeminiVideoOperation = {
     error?: { message?: string };
     response?: { generateVideoResponse?: { generatedSamples?: Array<{ video?: { uri?: string } }> } };
 };
-export type VideoGenerationTaskState = { status: "pending" } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
+export type VideoGenerationTaskState = { status: "pending"; progress?: string | number } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
 const pluginVideoResults = new Map<string, VideoGenerationResult>();
@@ -62,15 +62,30 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
 }
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+    const started = Date.now();
+    let lastProgress: string | number | undefined = undefined;
+    let lastProgressAt = started;
+    const PROGRESS_TIMEOUT_MS = 20 * 60 * 1000;
+
+    for (let attempt = 0; attempt < 480; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const now = Date.now();
+        if (now - started >= PROGRESS_TIMEOUT_MS || now - lastProgressAt >= PROGRESS_TIMEOUT_MS) {
+            throw videoTaskFailed("视频生成超时：超过20分钟无任何进展，已自动中断");
+        }
         const state = await pollVideoGenerationTask(config, task, options);
         if (state.status === "completed") return state.result;
         if (state.status === "failed") throw videoTaskFailed(state.error);
-        if (attempt === 119) throw new Error(apiText("videoTimeout", { provider: "" }));
+        if (state.status === "pending") {
+            if (state.progress !== undefined && state.progress !== lastProgress) {
+                lastProgress = state.progress;
+                lastProgressAt = Date.now();
+            }
+        }
+        if (attempt === 479) throw videoTaskFailed("视频生成超时：超过20分钟无任何进展，已自动中断");
         await delay(2500, options?.signal);
     }
-    throw new Error(apiText("videoTimeout", { provider: "" }));
+    throw videoTaskFailed("视频生成超时：超过20分钟无任何进展，已自动中断");
 }
 
 export function isVideoTaskFailed(error: unknown) {
@@ -349,7 +364,9 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
             return { status: "completed", result: { blob: content.data } };
         }
         if (video.status === "failed" || video.status === "cancelled") return { status: "failed", error: readApiErrorMessage(video.error?.message) || apiText("videoGenerationFailed") };
-        return { status: "pending" };
+        const record = video as Record<string, unknown>;
+        const rawProgress = record.progress ?? (record.data as Record<string, unknown> | undefined)?.progress;
+        return { status: "pending", ...(rawProgress !== undefined ? { progress: rawProgress as string | number } : {}) };
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
@@ -402,7 +419,11 @@ async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, 
     try {
         const state = unwrapEnvelope((await axios.get<ApiEnvelope<GeminiVideoOperation>>(geminiOperationUrl(config, task.id), { headers: geminiVideoHeaders(config), signal: options?.signal })).data, apiText("videoTaskQueryFailed"));
         if (state.error) return { status: "failed", error: readApiErrorMessage(state.error.message) || apiText("videoGenerationFailed") };
-        if (!state.done) return { status: "pending" };
+        if (!state.done) {
+            const metadata = state.response as Record<string, unknown> | undefined;
+            const rawProgress = metadata?.progress;
+            return { status: "pending", ...(rawProgress !== undefined ? { progress: rawProgress as string | number } : {}) };
+        }
         const uri = state.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
         if (!uri) return { status: "failed", error: apiText("noPlayableVideo") };
         const url = uri.includes("key=") ? uri : `${uri}${uri.includes("?") ? "&" : "?"}key=${config.apiKey}`;

@@ -126,7 +126,7 @@ const IMAGE_MAX_RATIO = 3;
 const IMAGE_OUTPUT_FORMAT = "png";
 
 const GEMINI_SUPPORTED_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
-const GEMINI_IMAGE_SIZE_BY_QUALITY: Record<string, string> = { low: "1K", medium: "2K", high: "4K", standard: "1K", hd: "2K" };
+const GEMINI_IMAGE_SIZE_BY_QUALITY: Record<string, string> = { low: "1K", medium: "2K", high: "4K", standard: "1K", hd: "4K" };
 
 function normalizeQuality(quality: string) {
     const value = quality.trim().toLowerCase();
@@ -247,10 +247,50 @@ export function buildResolutionPromptEnhancement(config: AiConfig): string {
     return ` [Image specification: ${parts.join(", ")}]`;
 }
 
-function resolveGeminiImageConfig(config: AiConfig) {
-    // Note: Do not send unrecognized responseFormat.image or imageConfig to Google Gemini API
-    // as it triggers HTTP 400 Bad Request on official endpoints.
-    return {};
+export function resolveGeminiImageConfig(config: AiConfig) {
+    const size = (config.size || "").trim();
+    const quality = (config.quality || "").trim().toLowerCase();
+    let aspectRatio = "1:1";
+    let imageSize: string | undefined = undefined;
+
+    const dimensions = parseImageDimensions(size);
+    if (dimensions) {
+        try {
+            aspectRatio = closestGeminiAspectRatio(`${dimensions.width}:${dimensions.height}`);
+        } catch {}
+        if (dimensions.width >= 3000 || dimensions.height >= 3000) {
+            imageSize = "4K";
+        } else if (dimensions.width >= 1800 || dimensions.height >= 1800) {
+            imageSize = "2K";
+        }
+    } else if (size && size !== "auto") {
+        if (size.includes(":")) {
+            try {
+                aspectRatio = closestGeminiAspectRatio(size);
+            } catch {}
+        }
+    }
+
+    if (!imageSize) {
+        if (quality === "high" || quality === "4k" || quality === "hd") {
+            imageSize = "4K";
+        } else if (quality === "medium" || quality === "2k") {
+            imageSize = "2K";
+        } else if (quality === "low" || quality === "1k" || quality === "standard") {
+            imageSize = "1K";
+        } else {
+            imageSize = resolveGeminiImageSize(quality, dimensions);
+        }
+    }
+
+    const imageConfig: Record<string, string> = {
+        aspectRatio,
+    };
+    if (imageSize) {
+        imageConfig.imageSize = imageSize;
+    }
+
+    return { imageConfig };
 }
 
 function closestGeminiAspectRatio(value: string) {
@@ -938,6 +978,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const requestSize = resolveRequestSize(quality, config.size);
     const background = normalizeBackground(config.background);
     const enhancedPrompt = `${prompt}${buildResolutionPromptEnhancement(requestConfig)}`;
+    const geminiConfig = resolveGeminiImageConfig(requestConfig);
     try {
         const response = await axios.post<ImageApiResponse>(
             aiApiUrl(requestConfig, "/images/generations"),
@@ -948,6 +989,16 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 ...(quality ? { quality } : {}),
                 ...(requestSize ? { size: requestSize } : {}),
                 ...(background ? { background } : {}),
+                ...(geminiConfig.imageConfig?.imageSize ? { image_size: geminiConfig.imageConfig.imageSize } : {}),
+                ...(geminiConfig.imageConfig?.aspectRatio ? { aspect_ratio: geminiConfig.imageConfig.aspectRatio } : {}),
+                extra_body: {
+                    google: {
+                        image_config: {
+                            ...(geminiConfig.imageConfig?.aspectRatio ? { aspect_ratio: geminiConfig.imageConfig.aspectRatio } : {}),
+                            ...(geminiConfig.imageConfig?.imageSize ? { image_size: geminiConfig.imageConfig.imageSize } : {}),
+                        },
+                    },
+                },
                 // gpt-image models reject response_format; they always return b64.
                 ...(/gpt-image/.test(requestConfig.model) ? {} : { response_format: "b64_json" }),
                 output_format: IMAGE_OUTPUT_FORMAT,
@@ -1017,6 +1068,13 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     }
     if (background) {
         formData.set("background", background);
+    }
+    const geminiConfig = resolveGeminiImageConfig(requestConfig);
+    if (geminiConfig.imageConfig?.imageSize) {
+        formData.set("image_size", geminiConfig.imageConfig.imageSize);
+    }
+    if (geminiConfig.imageConfig?.aspectRatio) {
+        formData.set("aspect_ratio", geminiConfig.imageConfig.aspectRatio);
     }
     const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
     const imageField = files.length > 1 ? "image[]" : "image";
