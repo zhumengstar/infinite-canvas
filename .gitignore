@@ -15,3 +15,7 @@ web/public/plugins
 plugins/canvas/*/dist
 plugins/canvas/*/node_modules
 web/public/plugins
+__pycache__/
+*.py[cod]
+.playwright-mcp/
+.playwright-cli/
